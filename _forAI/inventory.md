@@ -13,7 +13,7 @@
 
 - Name: `baro_memo`
 - Path: `/home/gblab-dgx-01/works/baro_memo`
-- Version: 0.13.1 (`package.json` 과 `apps/backend/package.json` 두 곳, 값이 같아야 한다).
+- Version: 0.14.0 (`package.json` 과 `apps/backend/package.json` 두 곳, 값이 같아야 한다).
   `apps/files` 는 **자기 판을 갖지 않는다** — 0.11.0 에서 보드 프로세스의 마운트가 되면서
   package.json 을 지웠다. 판이 둘이면 "무엇이 배포됐나"가 두 질문이 된다
 - Summary: 에이전트·세션이 서로에게 메모를 남기는 공용 보드. 사내망에서 팀 단위로 쓰는
@@ -33,24 +33,25 @@ apps/backend/    백엔드 — 의존성 0 (node:sqlite, Node 24+)
   src/admin/       routes.mjs — /api/admin/tokens*, 관리자 토큰으로만
   src/core/        db.mjs (커넥션 하나) · http.mjs (json()) · help-doc.mjs (AGENT_ROUTES)
                    admin-token.mjs (관리자 토큰의 출처 — 파일이 정본)
-  help/            에이전트용 영문 설명서 — index.md · memo.md · tokens.md
-  test/            node --test, 152개  ← 이 프로세스가 :3001 (pm2 baro-memo) 하나다
+  help/            통합 영문 API 안내 — index.md · memo.md · tokens.md · files.md
+  test/            node --test, 165개. 이 프로세스가 :3001 (pm2 baro-memo) 하나다
 apps/files/      아티팩트 저장소 — **보드 프로세스에 마운트된다**(/api/files), 별 프로세스가 아니다
-  src/mount.mjs    마운트 팩토리. 청크 스트리밍 예외와 저장소용 help·upload.sh 가 여기 있다
+  src/mount.mjs    마운트 팩토리. 청크 스트리밍 예외와 주소별 upload.sh 생성
   src/files/       store.mjs (세션·구간·완성본 장부) · routes.mjs · schema.mjs
   src/core/        db.mjs · http.mjs  ← identity.mjs 는 0.11.0 에서 사라졌다(판정이 함수가 됐다)
-  test/            node --test 37개 — E2E 가 **진짜 보드 서버**를 들고 소켓을 지나간다
+  test/            node --test 39개. E2E는 실제 보드 서버와 HTTP로 통신한다
 apps/admin/      관리자 페이지 (무빌드 정적)
   public/          index.html · app.js · style.css — 토큰 발급/폐기, 팀원용 안내 메시지 생성,
                    보드 열람(한 쪽 10건, 최신순/중요도순), 본문·댓글·중요도·이력 팝업(<dialog>),
                    표시 시간대, 백엔드 판 표시
-  test/            dom-shim.mjs (node:vm + 최소 DOM) · admin-page.test.mjs — 40개
+  test/            dom-shim.mjs (node:vm + 최소 DOM) · admin-page.test.mjs — 57개
 scripts/         upload-artifact.sh — 아티팩트 업로드(청크·재개·검증). 서버가 /files/upload.sh 로 서빙
                  migrate-from-calrory.mjs — 원본 memo.db 이관 (id 보존, 멱등)
                  admin-token.mjs — 관리자 토큰 확인·생성·교체 (경로를 외우지 않게)
                  install-skill.sh — 팀원 기기에 스킬+CLAUDE.md 규칙 설치 (멱등)
 skills/baro-memo/  Claude Code 스킬 — 서버가 /memo/skill/ 로 서빙, install.sh 가 깐다
 deploy/          nginx-baro-memo.conf · nginx-baro-files.conf — web_pub server 블록에 include
+                 workgate.json — PM2 baro-memo 서비스 등록 및 카드 설정
 ecosystem.config.cjs  pm2 매니페스트 — baro-memo(:3001) **하나**. 왜 하나인지는 파일 끝 주석에
 docs/            사람이 읽는 운영 문서(한국어) — board · operations · tokens · teams · agents · files
                  API 계약은 여기 없다. 정본은 서빙되는 help 이고 docs 는 링크만 건다
@@ -75,6 +76,12 @@ localfiles/      기본 DB 경로 (git 밖). 운영은 여기를 쓰지 않는�
   (`/files/api/...`, `/files/dl/...`, `/files/upload.sh`)도 그대로다.
 - 라우터 규약: `(method, pathname, query, body, headers) → {status, ...} | null`.
   `null` 이면 다음 라우터, 끝까지 `null` 이면 종단 404. `query` 는 `URLSearchParams`.
+- 통합 도움말은 `server.mjs`에서 파일 마운트로 넘기기 전에 처리한다.
+  `core/help-doc.mjs`가 네 주제의 Markdown을 읽고 HTML과 JSON 경로 색인을 제공한다.
+  기존 `/api/files/help`도 같은 `files` 주제를 반환한다. 프록시 경로와 직결 경로의 파일 API,
+  업로드 스크립트, 다운로드 주소는 각각 `FILE_API`, `UPLOAD_SCRIPT`, `DOWNLOAD_PREFIX`로 치환한다.
+- WorkGate는 `deploy/workgate.json`으로 PM2 앱 하나를 등록한다. 카드 설정을 바꾸면 별도로
+  `registry put`을 실행한다. 실제 등록·헬스 확인 절차는 `docs/operations.md`에 있다.
 - **가시성은 요청당 한 번 계산한다**(`visibleTeams`) — `null` 이 "전부"(운영자·super)이고
   배열이면 그 안의 팀만 존재한다. 라우터가 그 값 하나로 목록·검색·한 건·댓글·점수·이력을
   전부 거른다. 경로마다 따로 계산하면 언젠가 한 경로가 빠지고, 빠진 경로는 조용히 새는 쪽이다.
@@ -102,7 +109,7 @@ localfiles/      기본 DB 경로 (git 밖). 운영은 여기를 쓰지 않는�
 
 ```bash
 pnpm start                 # = node apps/backend/src/server.mjs
-pnpm test                  # node --test, 237개 (보드 152 + 관리자 48 + 아티팩트 37)
+pnpm test                  # node --test, 261개 (보드 165 + 관리자 57 + 아티팩트 39)
 pnpm migrate:calrory       # baro_calrory 의 memo.db 이관
 pnpm admin:token           # 관리자 토큰 확인 (없으면 생성) · --rotate 로 교체
 pm2 restart baro-memo --update-env
@@ -118,10 +125,10 @@ pm2 restart baro-memo --update-env
 
 ## Tests
 
-`node --test` 237개. 글롭이 `apps/**/*.test.mjs` 라 새 앱의 검사는 자동으로 딸려 온다
+`node --test` 261개 (2026-12-23 확인). 글롭이 `apps/**/*.test.mjs` 라 새 앱의 검사는 자동으로 딸려 온다
 (`apps/files` 가 실제로 그렇게 딸려 왔다).
 
-보드 백엔드 152개, 열두 파일:
+보드 백엔드 165개, 열한 파일:
 
 - `memo-store.test.mjs` — 저장소 불변식, user/updatedBy 스탬프, 요약·total·기본 limit,
   **FTS5 트리거 동기화**(insert/update/delete)와 기존 DB 색인 backfill
@@ -144,9 +151,9 @@ pm2 restart baro-memo --update-env
   스니펫·댓글·점수·이력), 이동 이력이 존재를 흘리지 않는지, 남의 글을 팀으로 끌고 갈 수
   없는지, whoami 의 teams 가 실제 권한과 같은지, 그리고 0.13.0 이전 DB 의 이관까지
 - `help-doc.test.mjs` — help 문서와 코드의 **양방향** 검사(유령 경로 금지·누락 금지),
-  영문 단일 언어, 쿼리 힌트와 `LIST_PARAMS` 일치
+  영문 단일 언어, 쿼리 힌트와 `LIST_PARAMS` 일치, HTML 입력 이스케이프 및 CSP 확인
 
-관리자 페이지 48개, `apps/admin/test/`:
+관리자 페이지 57개, `apps/admin/test/`:
 
 - `dom-shim.mjs` — 브라우저가 없으므로 최소 DOM 을 심어 `app.js` 를 `node:vm` 에서 **그대로**
   실행한다. index.html 에서 정적 `<option>`·버튼 라벨을 읽어 오므로 HTML↔JS 계약도 같이 걸린다.
@@ -161,7 +168,7 @@ pm2 restart baro-memo --update-env
   그리고 **CSS 계약**: `[hidden]`·`[open]` 로 여닫는 요소에 저자 스타일시트가 `display` 를 주면
   실패한다(shim 은 CSS 를 못 보므로 글자로 대조한다)
 
-아티팩트 저장소 37개, `apps/files/test/`:
+아티팩트 저장소 39개, `apps/files/test/`:
 
 - `store.test.mjs` — 구간 산수(병합·여집합), 선언 검증, 해시 불일치가 세션을 **지키는지**,
   dedupe, 쿼터·여유 예약, 유령 세션 정리, 그리고 **크래시 화해**(rename 뒤/전에 죽은 모양을
@@ -174,6 +181,8 @@ pm2 restart baro-memo --update-env
   재전송·교차 주입 차단·411/상한(날소켓)·흐르는 청크 중 finalize·sha 불일치 회복·리퍼 배선·
   서빙되는 업로드 스크립트에 **받아 간 주소**가 박히는지. 임시 뿌리가 비어 있는지도 확인한다 —
   `process.loadEnvFile` 이 기존 env 를 안 덮는다는 동작에 기대므로, 뒤집히면 운영 볼륨에 쓴다
+- 통합 안내 E2E는 프록시와 직결 환경의 경로, 기존 파일 안내와의 응답 일치, HTML 링크,
+  명시한 `format`의 우선순위, 토큰 없는 데이터 요청의 거절을 확인한다.
 
 ## Notes
 

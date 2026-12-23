@@ -103,6 +103,7 @@ test("왕복: 순서 없는 청크 → 재전송 → finalize → 바이트가 s
   const done = await api("POST", `/api/files/uploads/${id}/finalize`);
   assert.equal(done.status, 201);
   assert.equal(done.json.artifact.sha256, sha(body));
+  assert.equal(done.json.download, `/dl/${sha(body)}/sim_v1.zip`);
   assert.deepEqual(await readFile(join(root, "store", sha(body))), body, "디스크의 바이트가 원본 그대로다");
 });
 
@@ -250,6 +251,65 @@ test("sha 불일치 → 세션 유지 → 재전송 → 성공, 그리고 dedupe
   const dedup = await api("POST", `/api/files/uploads/${re.upload.id}/finalize`);
   assert.equal(dedup.json.deduplicated, true);
   assert.equal(dedup.json.artifact.name, "fix.bin", "정체는 첫 발행이다");
+});
+
+test("통합 안내와 기존 파일 안내가 같은 문서를 가리키고 전송 주소를 보존한다", async () => {
+  for (const gateway of [true, false]) {
+    const memo = gateway ? "/memo" : "";
+    const files = gateway ? "/files/api" : "/api/files";
+    const script = gateway ? "/files/upload.sh" : "/api/files/upload.sh";
+    const get = async (path, prefix = memo) => {
+      const res = await fetch(base + path, { headers: { "x-forwarded-prefix": prefix } });
+      assert.equal(res.status, 200, path);
+      return res.text();
+    };
+    const index = await get("/api/help");
+    const guide = await get("/api/help/files");
+    assert.ok(index.includes(`[files](${memo}/api/help/files)`));
+    assert.ok(index.includes(`GET ${files}/artifacts?q=`));
+    assert.equal(guide, await get("/api/files/help", gateway ? "/files" : ""));
+    assert.ok(guide.includes(`[index](${memo}/api/help)`));
+    assert.ok(guide.includes(`curl -fsSL ${base}${script}`));
+    assert.ok(guide.includes(`POST ${files}/uploads`));
+    assert.ok(guide.includes(`"download": "${gateway ? "/files" : ""}/dl/<sha256>/<name>"`));
+    assert.ok((await get("/api/files/upload.sh", gateway ? "/files" : "")).includes(base + files));
+
+    const json = JSON.parse(await get("/api/help?format=json"));
+    assert.equal(json.topics.find((t) => t.topic === "files").url, `${memo}/api/help/files`);
+    assert.equal(json.routes.some((r) => r.path === "/files/dl/:sha256/:name"), gateway);
+    const routes = json.routes.filter((r) => r.topic === "files");
+    assert.ok(routes.some((r) => r.path === script));
+    assert.ok(routes.some((r) => r.path === `${files}/uploads/:id/chunks` && r.method === "PUT"));
+    for (const { path, method } of routes) {
+      if (gateway) {
+        assert.ok(guide.includes(`${method} ${path}`), path);
+        continue;
+      }
+      // 임시 서버에 토큰 없이 요청한다. 문서·상태·업로드 도구만 공개이고 데이터 경로는 401이다.
+      const url = path.replace(":id", "up_test").replace(":sha256", "a".repeat(64));
+      const res = await fetch(base + url, { method });
+      const isPublic = ["/help", "/health", "/version", "/upload.sh"].includes(path.slice(files.length));
+      assert.equal(res.status, isPublic ? 200 : 401, `${method} ${path}`);
+      await res.text();
+    }
+  }
+});
+
+test("브라우저는 주제를 클릭할 수 있고 명시한 API 형식이 Accept 보다 우선한다", async () => {
+  const headers = { accept: "text/html,application/xhtml+xml", "x-forwarded-prefix": "/memo" };
+  const get = (query = "") => fetch(`${base}/api/help${query}`, { headers });
+  const page = await get();
+  assert.match(page.headers.get("content-type"), /^text\/html/);
+  assert.equal(page.headers.get("vary"), "Accept");
+  const html = await page.text();
+  assert.ok(html.includes('<a href="/memo/api/help/files">File storage</a>'));
+  assert.ok(html.includes("&lt;sha256&gt;"));
+  assert.ok(!html.includes("<sha256>"));
+  const files = await get("/files");
+  const legacy = await fetch(`${base}/api/files/help`, { headers: { ...headers, "x-forwarded-prefix": "/files" } });
+  assert.equal(await legacy.text(), await files.text());
+  assert.match((await get("?format=markdown")).headers.get("content-type"), /^text\/markdown/);
+  assert.equal((await (await get("?format=json")).json()).name, "baro_memo");
 });
 
 test("도움말·건강 — 열려 있고, 큰 본문은 JSON 경로에서 413 이다", async () => {

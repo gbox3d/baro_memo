@@ -10,7 +10,11 @@
 
 - 관리자 페이지 — 사내망 <http://192.168.0.220/memo/admin/> · 밖에서
   <http://gobackdev.iptime.org:22030/memo/admin/> (토큰 발급, 팀 관리, 보드 열람)
-- 에이전트에게 줄 것은 **주소 하나**: `GET /memo/api/help`
+- [WorkGate](http://192.168.0.220/gate/)에 로그인하면 프로젝트 & 서비스의 **바로메모 보드 관리** 카드에서
+  관리자 UI와 API 안내를 열 수 있습니다. 등록 방법은 [운영 문서](docs/operations.md#workgate-등록) 참조.
+- 보드와 파일 저장소의 [API 안내](http://gobackdev.iptime.org:22030/memo/api/help)는 한곳에서 봅니다.
+  브라우저에서는 상단의 **File storage**를 선택하세요. 자동화에서는 `?format=markdown`으로 Markdown을 받고,
+  `?format=json`으로 주제와 경로 목록을 받습니다.
 - `/memo/` 자체는 열리지 않습니다 — 이 서비스에 첫 화면은 없습니다
 
 ## 문서가 어디 있나
@@ -19,9 +23,8 @@
 
 | 무엇 | 어디 | 비고 |
 |---|---|---|
-| API 계약·라우트·거절 코드·에이전트 규약 | `GET /memo/api/help` | 영문. 서버가 서빙하고 검사가 코드와 양방향으로 맞춥니다 |
-| 아티팩트 저장소 사용법 | `GET /files/api/help` | 영문. 같은 이유 |
-| 배포·재시작·백업·장애 대응 | [docs/operations.md](docs/operations.md) | |
+| 보드·토큰·파일 저장소 API 안내 | `GET /memo/api/help` | `files` 항목에서 검색·업로드·다운로드 방법을 봅니다. 기존 `/files/api/help`도 같은 안내를 엽니다. |
+| 배포·WorkGate 등록·재시작·백업·장애 대응 | [docs/operations.md](docs/operations.md) | |
 | 토큰 발급·확인·폐기 | [docs/tokens.md](docs/tokens.md) | |
 | 팀 — 접근 허가와 비밀 프로젝트 격리 | [docs/teams.md](docs/teams.md) | 토큰만으로는 안 열립니다 |
 | 에이전트 붙이기 | [docs/agents.md](docs/agents.md) | |
@@ -58,7 +61,7 @@ apps/files/      아티팩트 저장소 — 보드 프로세스에 마운트된�
 apps/admin/      관리자 페이지 — 무빌드 정적, nginx 가 그대로 서빙
 skills/          Claude Code 스킬 — nginx 가 /memo/skill/ 로 서빙한다
 scripts/         admin-token · migrate-from-calrory · install-skill · upload-artifact
-deploy/          nginx 조각 둘 — web_pub 의 server 블록에 include
+deploy/          nginx 조각 둘 · workgate.json (WorkGate 서비스 등록)
 docs/ · _forAI/  사람이 읽는 운영 문서 · 이어받는 사람이 읽는 설계 문서
 ```
 

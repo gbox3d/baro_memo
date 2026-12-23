@@ -4,7 +4,7 @@
 요구하고 무엇이 안 하는지, 백업과 복구, 증상별 대응.
 
 이 문서는 **호스트를 다루는 일**만 맡습니다. API 계약·라우트·거절 코드는 서버가 서빙하는
-`GET /memo/api/help`(아티팩트 저장소는 `GET /files/api/help`)가 정본이고, 토큰 발급·확인은
+`GET /memo/api/help`의 `memo`, `tokens`, `files` 항목이 정본이고, 토큰 발급·확인은
 [tokens.md](./tokens.md), 팀 운영은 [teams.md](./teams.md), 팀원과 에이전트를 붙이는 것은
 [agents.md](./agents.md), 아티팩트 디스크 관리는 [files.md](./files.md), 왜 이렇게 만들었는지는
 [../_forAI/](../_forAI/) 에 있습니다.
@@ -73,7 +73,7 @@ pm2 logs baro-memo --lines 20 --nostream
 다른 것이 이 종류 설정의 가장 흔한 사고입니다.
 
 ```
-[baro_memo] v0.13.1 listening on 127.0.0.1:3001 · db=/mnt/… · admin=configured (/mnt/…/admin-token)
+[baro_memo] v0.14.0 listening on 127.0.0.1:3001 · db=/mnt/… · admin=configured (/mnt/…/admin-token)
 [baro_memo/files] mounted at /api/files · root=/mnt/…
 ```
 
@@ -135,12 +135,41 @@ node scripts/migrate-from-calrory.mjs <원본 memo.db> <MEMO_DB 경로>
 | `/memo/install.sh` | 팀원 기기에 스킬 까는 한 줄 (`curl -fsSL … \| sh`) | nginx |
 | `/memo/skill/` | 스킬 원문 — 돌고 있는 서버와 같은 판 | nginx |
 | `/files/dl/<sha256>/<이름>` | 완성본 다운로드 — Range 지원, 토큰 필요 | nginx (인증만 백엔드에 묻는다) |
-| `/memo/api/help` · `/files/api/help` | 에이전트용 사용법(영문). 계약의 정본 | 백엔드 |
+| `/memo/api/help` | 보드·토큰·파일 저장소 통합 안내. `/memo/api/help/files`와 기존 `/files/api/help`는 같은 파일 안내를 반환합니다. | 백엔드 |
 | `/files/upload.sh` | 업로드 클라이언트 — 받아 간 주소가 박혀서 나온다 | 백엔드 |
 | `/memo/api/health` · `/files/api/health` | 생사·판 번호·보드 집계·저장소 상태 | 백엔드 |
 
 표의 위 네 줄은 백엔드 포트에 아예 없습니다 — nginx 가 디스크에서 직접 서빙합니다. 직접
 포트로 확인할 수 있는 것은 `/api/…` 뿐입니다.
+
+도움말은 브라우저에서 HTML로 열립니다. 자동화는 `?format=markdown`이나 `?format=json`으로
+응답 형식을 지정할 수 있습니다. 파일 저장소의 데이터 경로는 게이트웨이에서 `/files/api/…`,
+백엔드 직결 시 `/api/files/…`입니다. 다운로드는 게이트웨이의 `/files/dl/…`를 사용합니다.
+
+## WorkGate 등록
+
+DGX의 [WorkGate](http://192.168.0.220/gate/)에서 바로메모를 하나의 서비스로 관리합니다.
+로그인 후 **프로젝트 & 서비스 → 바로메모 보드 관리** 카드에서 `UI 열기`(관리자 페이지)와
+`API 안내`(보드·토큰·파일 통합 도움말)를 이용합니다. 바로메모 관리자 인증은 별도로 필요합니다.
+
+등록 파일은 [deploy/workgate.json](../deploy/workgate.json)입니다. PM2 앱 `baro-memo`, 포트 3001,
+헬스 `/api/health`, 버전 `/api/version`과 현재 호스트의 체크아웃 경로를 선언합니다.
+파일 저장소도 같은 프로세스에 속하므로 이 서비스에서 관리합니다.
+
+포트·접속 경로·카드 구성을 변경했거나 등록을 복구해야 할 때는 저장소 루트에서 실행합니다.
+다른 호스트에서는 먼저 `checkout`과 PM2 이름, 포트, 공개 경로를 실제 배포 값에 맞춥니다.
+첫 조회에서 기존 항목이 바로메모 소유인지 확인한 뒤 등록합니다. 신규 등록이면 조회 결과는 404에 해당합니다.
+
+```bash
+node ~/works/WorkGate/scripts/py.cjs registry get baro-memo
+node ~/works/WorkGate/scripts/py.cjs registry put ./deploy/workgate.json --by operator/baro-memo
+node ~/works/WorkGate/scripts/py.cjs registry get baro-memo
+node ~/works/WorkGate/scripts/py.cjs ps
+```
+
+등록 뒤 `baro-memo` 행이 `online`, 헬스 HTTP 200, 실행·체크아웃 버전 일치인지 확인하고
+WorkGate 카드의 두 링크를 엽니다. 등록 명령은 WorkGate의 등록 정보만 갱신합니다.
+등록 계약은 [WorkGate API 안내](http://192.168.0.220/gate/api/help/registry)에서 확인합니다.
 
 ## 갱신 배포
 
@@ -164,6 +193,10 @@ curl -s localhost:3001/api/version         # package.json 과 같아야 한다
 **세 번째 줄이 절차의 일부입니다.** pm2 의 `online` 은 죽음만 잡고 낡음은 못 잡습니다.
 `deploy/` 조각을 건드렸으면 nginx 도 `-t` 후 reload 합니다.
 
+도움말 경로나 렌더링 코드를 바꿨으면 `GET /memo/api/help?format=json`의 주제·경로 목록과
+브라우저에서 `GET /memo/api/help`의 파일 저장소 링크도 확인합니다. 같은 버전에서 코드가
+바뀌었을 때는 버전 비교만으로 반영 여부를 알 수 없습니다.
+
 재시작하는 몇 초 동안은 다운로드 인증도 못 지나가 `/files/dl/…` 이 503
 `identity_unavailable` 을 답합니다(`Retry-After: 5`). 정상이고, 재시도가 답입니다.
 
@@ -174,11 +207,12 @@ curl -s localhost:3001/api/version         # package.json 과 같아야 한다
 | `apps/backend`·`apps/files` 의 코드 | pm2 재시작 |
 | `.env` | pm2 재시작 — 서버가 부팅 때 한 번 읽는다 |
 | 관리자 토큰 파일 (`pnpm admin:token --rotate`) | pm2 재시작. **그전까지는 옛 값이 계속 통하고 새 값이 401 입니다** |
-| `apps/*/help/*.md` | 없음 — 요청마다 파일을 읽어 서빙한다 (라우트 인덱스 `AGENT_ROUTES` 는 코드라 재시작) |
+| `apps/backend/help/*.md` | 없음 — 요청마다 파일을 읽어 서빙한다 (라우트 인덱스 `AGENT_ROUTES` 는 코드라 재시작) |
 | `scripts/upload-artifact.sh` | 없음 — 요청마다 읽어 받는 쪽 주소를 박아 내보낸다 |
 | `apps/admin/public/` (관리자 페이지) | 없음 — nginx 가 워킹트리를 그대로 서빙하고 캐시가 꺼져 있다 |
 | `skills/baro-memo/` · `scripts/install-skill.sh` | 없음 — nginx alias |
 | `deploy/*.conf` | `sudo nginx -t && sudo systemctl reload nginx` |
+| `deploy/workgate.json` | WorkGate `registry put`으로 등록 갱신 |
 
 관리자 페이지가 재시작 없이 갱신되기 때문에 창이 하나 생깁니다: `git pull` 만 하고 재시작 전이면
 **페이지가 백엔드보다 새것**입니다. 배포가 낡았는지 보러 연 그 화면이 통째로 비면 이 창을

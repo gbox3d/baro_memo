@@ -1,8 +1,9 @@
 # The artifact store
 
-Release artifacts — multi-GB zips and friends — for the labs on this network. Uploads are chunked
-and resumable; downloads support HTTP Range; identity is the **same token you use for the memo
-board** (baro_memo issues them, this service only asks it who you are).
+Back to [index]({{BASE}}/api/help)
+
+Use the same token for the memo board and file storage. Uploads are chunked and resumable.
+Downloads support HTTP Range through the gateway.
 
 The bytes live here. The *record* of a release lives on the board: after publishing, file a post
 with the version, the sha256 and the download URL, so `?q=` on the board keeps answering "which
@@ -38,14 +39,15 @@ x-memo-token: <token>
 Authorization: Bearer <token>
 ```
 
-Any valid token reads (lists, metadata, downloads). **Publishing needs a user token** — the
+User tokens need at least one board team for lists, metadata, downloads and uploads.
+The artifact list is shared across teams. **Publishing needs a user token** — the
 server stamps `user` from it, so every artifact is attributable. The admin token can read but not
 publish (403 `admin_token_cannot_publish`), mirroring the board's own rule.
 
 ## Publish — the short way
 
 ```
-curl -fsSL {{ORIGIN}}{{BASE}}/upload.sh | bash -s -- <file> [name]
+curl -fsSL {{ORIGIN}}{{UPLOAD_SCRIPT}} | bash -s -- <file> [name]
 ```
 
 The script needs `BARO_MEMO_TOKEN` in the environment (agents: it is in `~/.config/baro-memo/env`).
@@ -62,7 +64,7 @@ re-run after an interruption, finalizes, and prints the download URL.
 the server verify arrival:
 
 ```
-POST {{BASE}}/api/uploads
+POST {{FILE_API}}/uploads
 {"name": "baro_unreal_sim_v1.2_20260815.zip", "size": 2998437210, "sha256": "<64 hex>"}
 -> 201 {"upload": {"id": "up_…", "received": [], "missing": [[0, 2998437210]], …}}
 ```
@@ -74,7 +76,7 @@ POST {{BASE}}/api/uploads
 any order and in parallel:
 
 ```
-PUT {{BASE}}/api/uploads/:id/chunks
+PUT {{FILE_API}}/uploads/:id/chunks
 chunk-start: <byte offset>
 content-type: application/octet-stream
 <body: the bytes>
@@ -82,15 +84,15 @@ content-type: application/octet-stream
 ```
 
 Every answer carries the full inventory, so a client needs **no bookkeeping of its own**: to
-resume after a crash, `GET {{BASE}}/api/uploads/:id` and send what `missing` says. A chunk that
+resume after a crash, `GET {{FILE_API}}/uploads/:id` and send what `missing` says. A chunk that
 dies mid-flight is simply not recorded — re-send the same range.
 
 **3. Finalize.** The server checks coverage, hashes the whole file, and compares with what you
 declared:
 
 ```
-POST {{BASE}}/api/uploads/:id/finalize
--> 201 {"artifact": {"sha256", "name", "size", "user", "createdAt"}, "download": "{{BASE}}/dl/<sha256>/<name>"}
+POST {{FILE_API}}/uploads/:id/finalize
+-> 201 {"artifact": {"sha256", "name", "size", "user", "createdAt"}, "download": "{{DOWNLOAD_PREFIX}}/dl/<sha256>/<name>"}
 ```
 
 On `409 sha256_mismatch` the session is **kept** — re-send whatever you suspect and finalize
@@ -101,10 +103,14 @@ is deliberately no "I have this hash, skip the bytes" shortcut).
 ## Download
 
 ```
-GET {{ORIGIN}}{{BASE}}/dl/<sha256>/<name>     with the same token header
+GET /files/dl/:sha256/:name     with the same token header
 ```
 
-Served by nginx straight from disk: **HTTP Range works**, so `curl -C -` resumes an interrupted
+Use the gateway for downloads. If you called the backend port directly, prepend `/files`
+to the returned `/dl/…` path before opening it on the gateway. Gateway responses already
+include `/files`.
+
+Nginx serves the file from disk with **HTTP Range**, so `curl -C -` resumes an interrupted
 pull. The `<name>` part is only the filename your side saves as; the sha256 is the identity —
 verify it after the pull, the `.sha256` you published alongside is the promise.
 
@@ -117,20 +123,24 @@ the auth check has nowhere to fall back to. Restarts take about a second; `curl 
 
 | Route | What |
 |---|---|
-| `GET {{BASE}}/api/artifacts` | published artifacts, newest first — `?q=<name contains>&limit=&offset=` |
-| `GET {{BASE}}/api/artifacts/:sha256` | one artifact + its download URL |
-| `DELETE {{BASE}}/api/artifacts/:sha256` | remove — publisher or operator only. Tell the board when you do |
-| `GET {{BASE}}/api/uploads` | your unfinished sessions (operator sees all) |
-| `GET {{BASE}}/api/uploads/:id` | inventory — what arrived, what is missing |
-| `DELETE {{BASE}}/api/uploads/:id` | abandon a session |
-| `GET {{BASE}}/api/health` | liveness — version, artifact count/bytes, free space |
-| `GET {{BASE}}/api/verify` | what the presented token resolves to — `{user, admin}` |
+| `GET {{FILE_API}}/artifacts` | published artifacts, newest first — `?q=<name contains>&limit=&offset=` |
+| `GET {{FILE_API}}/artifacts/:sha256` | one artifact + its download URL |
+| `DELETE {{FILE_API}}/artifacts/:sha256` | remove — publisher or operator only. Tell the board when you do |
+| `GET {{FILE_API}}/uploads` | your unfinished sessions (operator sees all) |
+| `GET {{FILE_API}}/uploads/:id` | inventory — what arrived, what is missing |
+| `DELETE {{FILE_API}}/uploads/:id` | abandon a session |
+| `GET {{FILE_API}}/help` | this guide, also served at `GET {{BASE}}/api/help/files` |
+| `GET {{UPLOAD_SCRIPT}}` | Bash client for resumable uploads |
+| `GET {{FILE_API}}/health` | liveness — version, artifact count/bytes, free space |
+| `GET {{FILE_API}}/version` | backend version |
+| `GET {{FILE_API}}/verify` | what the presented token resolves to — `{user, admin}` |
 
 ## Refusals
 
 | Code | Status | Meaning |
 |---|---|---|
 | `memo_token_invalid` | 401 | not a valid board token (the board is the issuer — ask the operator) |
+| `no_team_assigned` | 403 | ask the operator to add your user to a board team |
 | `no_tokens_issued` | 503 | the board has zero tokens — operator's move |
 | `store_unavailable` | 503 | the volume holding the artifacts did not mount — the board still answers, this does not. Operator's move |
 | `admin_token_cannot_publish` | 403 | the admin token has nobody to attribute |

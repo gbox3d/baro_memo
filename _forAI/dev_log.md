@@ -588,3 +588,15 @@
     모르고 `#busy-text` 의 textContent 를 shim 에서 재다가 한 번 헛짚었다.
   - 관리자 페이지는 nginx 가 워킹트리에서 바로 서빙하므로 재시작 없이 즉시 반영됐다. 검사
     252 → 258.
+
+- 2026-12-23 (WorkGate 서비스 카드와 통합 API 안내): 12월 18일에 운영 등록이 갱신된 내용을
+  코드 및 문서와 대조했다. `deploy/workgate.json`의 `ui.group`은 `service`이며 카드의 `UI 열기`는
+  `/memo/admin/`, `API 안내`는 `/memo/api/help`로 연결된다.
+  - 파일 저장소 설명서를 `apps/backend/help/files.md`로 이전했다. `help-doc.mjs`가 네 주제와
+    HTML·Markdown·JSON 응답을 관리하고 기존 `/files/api/help`도 같은 문서를 제공한다.
+  - 게이트웨이와 직결 주소별로 업로드 스크립트에 들어가는 API 경로와 다운로드 경로를 확인하는
+    E2E 검사가 추가됐다. HTML 이스케이프와 CSP도 검사한다.
+  - `pnpm test` 261개 통과. 운영 서버에서 관리자 HTML, 통합 안내 HTML·Markdown·JSON, 기존 및
+    새 파일 안내의 응답 일치를 확인했다. WorkGate 0.20.1의 등록 내용이 manifest와 일치하고
+    `baro-memo`는 online, 헬스 200, 실행 및 체크아웃 버전은 0.14.0이다.
+  - 운영 문서에 등록 및 복구 절차를 추가하고 `_forAI`의 구조, 테스트 수, 제품 기준선을 갱신했다.

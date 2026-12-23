@@ -1,7 +1,7 @@
 // /api/help 가 낡지 않게 지키는 테스트 — baro_calrory 의 양방향 규약을 그대로 가져온다:
 //   (1) AGENT_ROUTES 와 문서에 적힌 모든 경로가 코드에 실재하는가 (유령 경로 금지)
 //   (2) AGENT_ROUTES 의 모든 라우트가 자기 주제 문서에 실제로 적혀 있는가 (누락 금지)
-// (1)의 "실재"는 라우터 파일에서 뽑아낸 경로 리터럴·경로 정규식에 대한 매칭이다.
+// 보드 경로는 소스와 대조하고, 마운트된 파일 경로는 실제 HTTP 요청으로 확인한다.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile, readdir } from "node:fs/promises";
@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 
 import {
   AGENT_ROUTES, HELP_DIR, HELP_TOPICS,
-  buildLiveState, helpIndexJson, serveHelp, topicFile,
+  buildLiveState, helpIndexJson, serveHelp,
 } from "../src/core/help-doc.mjs";
 import { openDb } from "../src/core/db.mjs";
 import { MemoStore } from "../src/memo/memo-store.mjs";
@@ -52,7 +52,7 @@ async function routeSurface() {
   return { literals, patterns };
 }
 
-function pathExists({ literals, patterns }, path) {
+function boardPathExists({ literals, patterns }, path) {
   const sample = path.replace(/:[A-Za-z0-9_]+/g, "sample1");
   if (literals.has(sample)) return true;
   return patterns.some((re) => re.test(sample));
@@ -61,27 +61,29 @@ function pathExists({ literals, patterns }, path) {
 test("유령 경로 검사가 실제로 거른다 — 가드의 가드", async () => {
   const surface = await routeSurface();
   for (const ghost of ["/api/this-route-does-not-exist", "/api/memoranda", "/api/admin/users"]) {
-    assert.equal(pathExists(surface, ghost), false, `유령 경로가 통과했다: ${ghost}`);
+    assert.equal(boardPathExists(surface, ghost), false, `유령 경로가 통과했다: ${ghost}`);
   }
   for (const real of ["/api/health", "/api/memos/:memoId", "/api/admin/tokens/:tokenId", "/api/help"]) {
-    assert.equal(pathExists(surface, real), true, `실재 경로를 막았다: ${real}`);
+    assert.equal(boardPathExists(surface, real), true, `실재 경로를 막았다: ${real}`);
   }
 });
 
-test("AGENT_ROUTES 의 모든 경로가 코드에 실재한다", async () => {
+test("AGENT_ROUTES 의 모든 보드 경로가 코드에 실재한다", async () => {
   const surface = await routeSurface();
   for (const r of AGENT_ROUTES) {
-    assert.ok(pathExists(surface, r.path), `문서에만 있는 유령 경로: ${r.method} ${r.path}`);
+    if (r.topic === "files") continue; // apps/files/test/e2e.test.mjs 에서 각 경로에 요청한다.
+    assert.ok(boardPathExists(surface, r.path), `문서에만 있는 유령 경로: ${r.method} ${r.path}`);
   }
 });
 
 test("코드의 라우트가 인덱스에서 빠지지 않는다 — '전량'의 반대 방향", async () => {
   const indexed = new Set(AGENT_ROUTES.map((r) => r.path.replace(/:[A-Za-z0-9_]+/g, ":id")));
   const missing = [];
-  for (const f of ROUTE_FILES) {
+  for (const f of [...ROUTE_FILES, "../../files/src/mount.mjs", "../../files/src/files/routes.mjs"]) {
     const src = await readFile(resolve(SRC, f), "utf8");
-    for (const m of src.matchAll(/pathname === "(\/api\/[^"]+)"/g)) {
-      if (!indexed.has(m[1])) missing.push(m[1]);
+    for (const m of src.matchAll(/(?:pathname|\bp) === "(\/api\/[^"]+)"/g)) {
+      const path = f.startsWith("../../files/") ? m[1].replace("/api/", "/api/files/") : m[1];
+      if (!indexed.has(path)) missing.push(path);
     }
   }
   assert.deepEqual(missing, [], `라우터에 있는데 AGENT_ROUTES 에 없는 라우트: ${missing.join(", ")}`);
@@ -90,20 +92,24 @@ test("코드의 라우트가 인덱스에서 빠지지 않는다 — '전량'의
 test("문서에 적힌 모든 API 경로가 코드에 실재한다", async () => {
   const surface = await routeSurface();
   for (const topic of HELP_TOPICS) {
-    const md = await readFile(topicFile(topic), "utf8");
-    for (const m of md.matchAll(/`(GET|POST|PUT|DELETE|PATCH) \{\{BASE\}\}(\/api\/[^`?\s]+)`/g)) {
-      assert.ok(pathExists(surface, m[2]), `${topic}.md 가 없는 경로를 안내합니다: ${m[1]} ${m[2]}`);
+    const { body } = await serveHelp({ topic });
+    for (const [, method, path] of body.matchAll(/\b(GET|POST|PUT|DELETE|PATCH) (\/api\/[^`?\s]+)/g)) {
+      const exists = path.startsWith("/api/files/")
+        ? AGENT_ROUTES.some((r) => r.method === method && r.path === path)
+        : boardPathExists(surface, path);
+      assert.ok(exists, `${topic}.md 가 없는 경로를 안내합니다: ${method} ${path}`);
     }
   }
 });
 
 test("모든 라우트가 자기 주제 문서에 적혀 있다", async () => {
   const docs = new Map();
-  for (const topic of HELP_TOPICS) docs.set(topic, await readFile(topicFile(topic), "utf8"));
+  for (const topic of HELP_TOPICS) docs.set(topic, (await serveHelp({ topic })).body);
   for (const r of AGENT_ROUTES) {
     const md = docs.get(r.topic);
     assert.ok(md, `알 수 없는 주제: ${r.topic}`);
-    assert.ok(md.includes(`\`${r.method} {{BASE}}${r.path}\``),
+    const route = `${r.method} ${r.path}`;
+    assert.ok(md.includes(`\`${route}\``) || md.split("\n").includes(route),
       `${r.topic}.md 에 ${r.method} ${r.path} 설명이 없습니다`);
     assert.ok(r.summary?.trim(), `${r.path} 의 요약이 비었습니다`);
   }
@@ -119,8 +125,7 @@ test("주제 문서가 전부 존재하고 index 로 돌아가는 길이 있다"
     assert.equal(res.status, 200);
     assert.match(res.contentType, /^text\/markdown/);
     assert.ok(res.body.length > 200, `${topic} 문서가 비었습니다`);
-    assert.ok(!res.body.includes("{{BASE}}"), "치환되지 않은 {{BASE}} 가 남았습니다");
-    assert.ok(!res.body.includes("{{ORIGIN}}"), "치환되지 않은 {{ORIGIN}} 이 남았습니다");
+    assert.doesNotMatch(res.body, /\{\{[A-Z_]+\}\}/);
     assert.ok(res.body.includes(`${BASE}/api/`), "외부 URL 접두사가 문서에 반영되지 않았습니다");
     if (topic !== "index") {
       assert.ok(res.body.includes(`[index](${BASE}/api/help)`), `${topic} 에 index 로 가는 링크가 없습니다`);
@@ -144,6 +149,14 @@ test("서빙되는 문서에 한글이 섞이지 않는다 — 이 표면의 독
     const hangul = res.body.split("\n").filter((l) => /[가-힣]/.test(l));
     assert.deepEqual(hangul, [], `${topic}.md 에 한글이 섞였습니다`);
   }
+});
+
+test("브라우저용 도움말은 요청의 주소를 HTML 태그나 외부 링크로 해석하지 않는다", async () => {
+  const res = await serveHelp({ format: "html", basePath: "//external.test", origin: "http://example.test/<img>" });
+  assert.ok(res.body.includes("&lt;img&gt;"));
+  assert.doesNotMatch(res.body, /<img>|href="\/\//);
+  assert.ok(res.body.includes('href="/api/help/files"'));
+  assert.match(res.headers["Content-Security-Policy"], /default-src 'none'/);
 });
 
 test("알 수 없는 주제는 404 + 주제 목록", async () => {
@@ -186,10 +199,11 @@ test("format=json 은 라우트 인덱스를 준다 (경로에 base 가 붙는�
   const res = await serveHelp({ format: "json", basePath: BASE, live: liveRig() });
   assert.equal(res.status, 200);
   assert.equal(res.contentType, "application/json");
-  assert.equal(res.json.routes.length, AGENT_ROUTES.length);
+  assert.equal(res.json.routes.length, AGENT_ROUTES.length + 1); // 게이트웨이 전용 다운로드
   assert.equal(res.json.backendVersion, "9.9.9");
   for (const r of res.json.routes) {
-    assert.ok(r.path.startsWith(`${BASE}/api/`), `base 누락: ${r.path}`);
+    const prefix = r.topic === "files" ? "/files/" : `${BASE}/api/`;
+    assert.ok(r.path.startsWith(prefix), `base 누락: ${r.path}`);
     assert.ok(r.summary?.trim(), `요약 누락: ${r.path}`);
   }
   assert.deepEqual(res.json.topics.map((t) => t.topic), HELP_TOPICS);

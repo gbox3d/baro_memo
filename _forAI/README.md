@@ -42,7 +42,12 @@
 - 메인 엔트리포인트: `apps/backend/src/server.mjs` (`pnpm start`)
 - 관리자 페이지: `apps/admin/public/` — nginx 가 디스크에서 바로 서빙한다(빌드도 재시작도 없다).
   검사는 `apps/admin/test/` 에서 브라우저 없이 돈다
-- 검사: `pnpm test` 258개 (백엔드 164 + 관리자 페이지 57 + 아티팩트 저장소 37)
+- 검사: `pnpm test` 261개 (백엔드 165 + 관리자 페이지 57 + 아티팩트 저장소 39, 2026-12-23 확인)
+- WorkGate 등록: `deploy/workgate.json` (`baro-memo`, `ui.group: service`). 로그인 후
+  프로젝트 & 서비스의 바로메모 보드 관리 카드에서 관리자 UI와 API 안내를 연다.
+- API 안내: `apps/backend/help/`의 `index`, `memo`, `tokens`, `files` 네 주제.
+  게이트웨이 `/memo/api/help`는 브라우저용 HTML과 자동화용 Markdown·JSON을 지원한다.
+  기존 `/files/api/help`도 같은 파일 저장소 문서를 반환한다.
 
 - DB: `/mnt/data/baro_memo_db/memo.db` — 저장소 밖이다. `.env` 의 `MEMO_DB` 가 정본
 - 아티팩트 바이트: `/mnt/data/baro_memo_files/` — 같은 볼륨, `.env` 의 `FILES_ROOT`. 파일은

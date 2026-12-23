@@ -17,15 +17,12 @@
 import { createWriteStream } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { pipeline } from "node:stream/promises";
-import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { join } from "node:path";
 
 import { openDb } from "./core/db.mjs";
 import { json } from "./core/http.mjs";
 import { FileStore, LIMITS } from "./files/store.mjs";
 import { createFileRoutes, presentedToken } from "./files/routes.mjs";
-
-const here = dirname(fileURLToPath(import.meta.url));
 
 // 세션 생성 JSON 이 전부다 — 파일 바이트는 청크 경로만 받는다. 보드의 1 MiB 와 따로 두는 이유는
 // 거절 메시지다: 여기서 큰 본문은 "너무 크다"가 아니라 "문을 잘못 골랐다"이다.
@@ -172,15 +169,8 @@ export async function createFilesMount({
       return {
         status: 200,
         contentType: "text/x-shellscript; charset=utf-8",
-        body: raw.replaceAll("{{API}}", `${origin}${basePathOf(headers)}/api`),
+        body: raw.replaceAll("{{API}}", origin + (basePathOf(headers) ? "/files/api" : prefix)),
       };
-    }
-
-    if (method === "GET" && p === "/api/help") {
-      const md = (await readFile(resolve(here, "..", "help", "index.md"), "utf8"))
-        .replaceAll("{{ORIGIN}}", headers.host ? `http://${headers.host}` : "")
-        .replaceAll("{{BASE}}", basePathOf(headers));
-      return { status: 200, contentType: "text/markdown; charset=utf-8", body: md };
     }
 
     if (!routes) return unavailable(failure);

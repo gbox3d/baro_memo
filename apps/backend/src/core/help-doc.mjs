@@ -4,9 +4,8 @@
 // **영문 단일 언어다.** 이 표면의 독자는 기계다. 두 언어를 두면 같은 계약이 두 벌이 되어
 // 한쪽만 갱신되는 순간 서로 다른 말을 한다. 사람이 읽는 한국어는 readme.md 가 정본이다.
 //
-// AGENT_ROUTES 는 JSON 인덱스의 유일한 출처이고, test/help-doc.test.mjs 가 (1) 여기 적힌
-// 경로가 코드에 실재하는지 (2) 각 라우트가 자기 주제 문서에 실제로 적혀 있는지를 양방향으로
-// 검사한다 — 손으로 쓴 API 문서는 반드시 낡기 때문이다.
+// AGENT_ROUTES 에는 백엔드 경로만 둔다. nginx 전용 다운로드는 게이트웨이에서만 추가한다.
+// help-doc.test.mjs 와 파일 API 왕복 검사에서 주제 문서·라우트·JSON 목록을 대조한다.
 import { readFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -14,7 +13,7 @@ import { fileURLToPath } from "node:url";
 const here = dirname(fileURLToPath(import.meta.url));
 
 export const HELP_DIR = resolve(here, "..", "..", "help");
-export const HELP_TOPICS = ["index", "memo", "tokens"];
+export const HELP_TOPICS = ["index", "memo", "tokens", "files"];
 
 // 외부 URL 접두사. 문서에는 `{{BASE}}` 로 적고 서빙 시각에 실제 값으로 치환한다 —
 // 마운트 경로(/memo 프록시 유무)가 바뀌어도 문서가 거짓말하지 않게.
@@ -24,6 +23,15 @@ const BASE_TOKEN = "{{BASE}}";
 // 무슨 이름으로 불리는지 그 헤더로만 안다(사내망 IP·터널 주소·localhost 가 다 맞다).
 const ORIGIN_TOKEN = "{{ORIGIN}}";
 
+// 파일 API 는 보드와 다른 nginx location 을 쓴다. 직접 포트에서는 /api/files 로 마운트된다.
+function fileApi(basePath) {
+  return basePath ? "/files/api" : "/api/files";
+}
+
+function uploadScript(basePath) {
+  return basePath ? "/files/upload.sh" : "/api/files/upload.sh";
+}
+
 // 이 서버가 여는 **전량**이다. 인덱스에 없는 기능은 에이전트에게 없는 기능이다.
 export const AGENT_ROUTES = Object.freeze([
   { method: "GET", path: "/api/help", topic: "index",
@@ -32,6 +40,35 @@ export const AGENT_ROUTES = Object.freeze([
     summary: "Liveness — ok, version, board and token counts, and boardUrl: the address to hand out (RELEASE_BASE_URL + this mount), or null if the deployment has not been told one" },
   { method: "GET", path: "/api/version", topic: "index",
     summary: "Backend's own version" },
+
+  { method: "GET", path: "/api/files/help", topic: "files",
+    summary: "File storage guide, also available as the files topic" },
+  { method: "GET", path: "/api/files/health", topic: "files",
+    summary: "Storage availability, free space and upload counts" },
+  { method: "GET", path: "/api/files/version", topic: "files",
+    summary: "Version of the backend hosting the store" },
+  { method: "GET", path: "/api/files/verify", topic: "files",
+    summary: "Check a board token for file access" },
+  { method: "GET", path: "/api/files/upload.sh", topic: "files",
+    summary: "Resumable upload client for Bash" },
+  { method: "GET", path: "/api/files/uploads", topic: "files",
+    summary: "List unfinished uploads" },
+  { method: "POST", path: "/api/files/uploads", topic: "files",
+    summary: "Open an upload session", body: "{name, size, sha256}" },
+  { method: "GET", path: "/api/files/uploads/:id", topic: "files",
+    summary: "Check received and missing byte ranges" },
+  { method: "DELETE", path: "/api/files/uploads/:id", topic: "files",
+    summary: "Abandon an upload session" },
+  { method: "PUT", path: "/api/files/uploads/:id/chunks", topic: "files",
+    summary: "Send up to 100 MiB with Chunk-Start and Content-Length", body: "Raw bytes" },
+  { method: "POST", path: "/api/files/uploads/:id/finalize", topic: "files",
+    summary: "Verify SHA-256 and publish the file" },
+  { method: "GET", path: "/api/files/artifacts", topic: "files",
+    summary: "Search published files by name", query: "?q=&limit=50&offset=0" },
+  { method: "GET", path: "/api/files/artifacts/:sha256", topic: "files",
+    summary: "Look up file metadata and download path" },
+  { method: "DELETE", path: "/api/files/artifacts/:sha256", topic: "files",
+    summary: "Delete a published file as its publisher or the operator" },
 
   { method: "GET", path: "/api/memos", topic: "memo",
     summary: "Summary index of the board, newest first — {count, total, limit, offset, memos}. No body, just bodyPreview/bodyLength (and commentCount, score, voters, myScore); ?full=1 for real bodies. q is full-text over title+body+comments (words are AND, 3 chars minimum, punctuation is literal) and adds snippet + matchedIn (memo|comment) to each hit. sort=score ranks by importance instead of newest first. team narrows to one of your teams (one you cannot see is 404 team_not_found, exactly like one that does not exist); posts outside your teams are absent from every list, search hit and total. Other filters: status (comma list) · author (contains) · user (exact) · limit (≤200, default 50) · offset. Needs a token — reads are not open (any user token, or the admin token) — and a team: a user in none gets 403 no_team_assigned here and on every route below",
@@ -133,10 +170,78 @@ export async function serveHelp({ topic = "index", format = "markdown", live = n
   }
   let markdown = (await readFile(topicFile(topic), "utf8"))
     .replaceAll(ORIGIN_TOKEN, origin)   // {{ORIGIN}}{{BASE}} 순서라 ORIGIN 을 먼저 치환한다
-    .replaceAll(BASE_TOKEN, basePath);
+    .replaceAll(BASE_TOKEN, basePath)
+    .replaceAll("{{FILE_API}}", fileApi(basePath))
+    .replaceAll("{{UPLOAD_SCRIPT}}", uploadScript(basePath))
+    .replaceAll("{{DOWNLOAD_PREFIX}}", basePath ? "/files" : "");
   // 라이브 블록은 index 에만 붙인다 — 주제 문서는 순수한 산문으로 두고, 상태는 한 곳에서만 본다.
   if (topic === "index" && live) markdown += renderLiveBlock(live);
-  return { status: 200, contentType: "text/markdown; charset=utf-8", body: markdown };
+  const headers = { Vary: "Accept" };
+  if (format === "html") {
+    return {
+      status: 200,
+      contentType: "text/html; charset=utf-8",
+      headers: { ...headers, "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'" },
+      body: renderBrowserHelp(topic, basePath, markdown),
+    };
+  }
+  return { status: 200, contentType: "text/markdown; charset=utf-8", headers, body: markdown };
+}
+
+// 문서에서 쓰는 제목·표·코드만 서식화한다. 예시와 요청 헤더는 항상 텍스트로 처리하고
+// 링크는 등록된 도움말 주제로만 만든다.
+function browserBody(markdown, base) {
+  const escaped = markdown.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+  function inline(s) {
+    for (const t of HELP_TOPICS) {
+      const url = topicUrl(t, base);
+      s = s.replaceAll(`[${t}](${url})`, `<a href="${url}">${t}</a>`);
+    }
+    return s.replace(/`([^`\n]+)`/g, "<code>$1</code>").replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+  }
+  function block(s) {
+    if (s.startsWith("|")) {
+      const rows = s.split("\n").filter((row) => !row.startsWith("|---"));
+      return "<table>" + rows.map((row, i) => {
+        const tag = i ? "td" : "th";
+        const cells = row.slice(1, -1).split("|").map((v) => `<${tag}>${inline(v.trim())}</${tag}>`);
+        return `<tr>${cells.join("")}</tr>`;
+      }).join("") + "</table>";
+    }
+    const heading = s.match(/^(#{1,3}) (.+)$/);
+    if (heading) return `<h${heading[1].length}>${inline(heading[2])}</h${heading[1].length}>`;
+    if (s === "---") return "<hr>";
+    if (s.startsWith("- ")) return "<ul>" + s.slice(2).split("\n- ").map((v) => `<li>${inline(v)}</li>`).join("") + "</ul>";
+    return `<p>${inline(s)}</p>`;
+  }
+  return escaped.split(/^```\w*\s*$/gm).map((part, i) => i % 2
+    ? `<pre>${part.trim()}</pre>`
+    : part.trim().split(/\n{2,}/).filter(Boolean).map(block).join("")).join("");
+}
+
+function renderBrowserHelp(topic, basePath, markdown) {
+  const base = /^\/[\w-]+(?:\/[\w-]+)*$/.test(basePath) ? basePath : "";
+  const labels = { index: "Overview", memo: "Board", tokens: "Tokens", files: "File storage" };
+  const links = HELP_TOPICS.map((t) =>
+    `<a href="${topicUrl(t, base)}"${t === topic ? ' aria-current="page"' : ""}>${labels[t]}</a>`);
+  return `<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${labels[topic]} · baro_memo API</title>
+<style>
+  :root{color-scheme:light dark;--line:#78948760;--panel:#78948718}
+  body{max-width:58rem;margin:auto;padding:1rem;font:1rem/1.55 system-ui;overflow-wrap:anywhere}
+  nav{display:flex;flex-wrap:wrap;gap:.25rem;border-bottom:1px solid var(--line);padding-bottom:1rem}
+  nav a{color:inherit;font-weight:600;padding:.4rem .7rem;border-radius:.5rem;text-decoration:none}
+  nav a:hover,code,pre,th{background:var(--panel)} nav a[aria-current]{background:#baf568;color:#101a16}
+  h1{font-size:1.6rem;line-height:1.25} h2{font-size:1.2rem;margin:1.5rem 0 .5rem}
+  code,pre{font:.92rem/1.5 ui-monospace,monospace;border-radius:.25rem}
+  code{padding:.1rem .2rem}pre{white-space:pre-wrap;padding:1rem}
+  table{width:100%;border-collapse:collapse;font-size:.96rem}
+  td,th{border:1px solid var(--line);padding:.5rem .7rem;text-align:left;vertical-align:top}
+  td:first-child{width:26%}li+li{margin-top:.45rem}
+</style>
+<nav aria-label="API help">${links.join("")}<a href="${topicUrl("index", base)}?format=json">JSON</a></nav>
+<main>${browserBody(markdown, base)}</main></html>`;
 }
 
 /** 기계용 인덱스. 산문은 중복하지 않는다 — 라우트·주제 링크·라이브 상태뿐. */
@@ -147,14 +252,15 @@ export function helpIndexJson({ basePath = "", live = null } = {}) {
     basePath: basePath || "/",
     prose: topicUrl("index", basePath),
     topics: HELP_TOPICS.map((t) => ({ topic: t, url: topicUrl(t, basePath) })),
-    routes: AGENT_ROUTES.map((r) => ({
-      method: r.method,
-      path: `${basePath}${r.path}`,
-      topic: r.topic,
-      summary: r.summary,
-      ...(r.query ? { query: r.query } : {}),
-      ...(r.body ? { body: r.body } : {}),
-    })),
+    routes: AGENT_ROUTES.map((r) => {
+      if (r.topic !== "files") return { ...r, path: basePath + r.path };
+      const path = r.path === "/api/files/upload.sh" ? uploadScript(basePath)
+        : r.path.replace("/api/files", fileApi(basePath));
+      return { ...r, path };
+    }).concat(basePath ? [{
+      method: "GET", path: "/files/dl/:sha256/:name", topic: "files",
+      summary: "Download through the gateway with a board token. Supports HTTP Range",
+    }] : []),
     live,
   };
 }

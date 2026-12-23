@@ -96,22 +96,23 @@ const routers = [
 ];
 
 async function handle(method, pathname, query, body, headers) {
-  // 저장소 마운트가 먼저다 — 접두사가 갈라져 있어 보드 라우터와 겹치지 않는다.
-  if (files.owns(pathname)) return files.handle(method, pathname, query, body, headers);
-
-  // help 표면. 주제 문서는 산문 그대로, index 에만 라이브 블록이 붙는다.
+  // 기존 /files/api/help 도 리다이렉트 없이 같은 주제 문서를 반환한다.
+  const fileHelp = pathname === `${files.prefix}/help`;
   const help = pathname.match(/^\/api\/help(?:\/([a-z0-9-]+))?$/);
-  if (help && method === "GET") {
+  if ((help || fileHelp) && method === "GET") {
+    const basePath = basePathOf(headers);
     return serveHelp({
-      topic: help[1] || "index",
-      format: query.get("format") || "markdown",
+      topic: fileHelp ? "files" : help[1] || "index",
+      format: query.get("format") || (headers.accept?.includes("text/html") ? "html" : "markdown"),
       live: buildLiveState({ memoStore, tokenStore, adminConfigured: !!ADMIN_TOKEN, version: pkg.version }),
-      basePath: basePathOf(headers),
+      basePath: fileHelp && basePath === "/files" ? "/memo" : basePath,
       // 이 서버가 밖에서 무슨 이름으로 불리는지는 Host 헤더로만 안다. 문서의 명령줄에 쓰는
       // 용도이고, 위조돼도 그 헤더를 보낸 쪽이 이미 그 페이지를 받아 간 쪽이다.
       origin: headers.host ? `http://${headers.host}` : "",
     });
   }
+
+  if (files.owns(pathname)) return files.handle(method, pathname, query, body, headers);
 
   if (method === "GET" && pathname === "/api/health") {
     return json(200, {
@@ -207,6 +208,7 @@ export const server = http.createServer(async (req, res) => {
   const payload = result.json !== undefined ? JSON.stringify(result.json) : result.body;
   res.writeHead(result.status, {
     "content-type": result.contentType || "application/json",
+    ...result.headers,
     // 본문을 다 읽지 않고 답하는 유일한 경우 — 이 연결로 다음 요청을 받을 수 없다.
     ...(overflow ? { connection: "close" } : {}),
   });
